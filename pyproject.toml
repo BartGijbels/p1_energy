@@ -9,10 +9,8 @@ description = "Analyse en investeringssimulatie op basis van P1-energiemetingsda
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
-    "pandas>=2.2.0",
-    "numpy>=1.26.0",
-    "pyyaml>=6.0",
-    "matplotlib>=3.8.0",
+    "pandas",
+    "numpy",
 ]
 
 [project.optional-dependencies]
