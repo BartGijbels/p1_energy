@@ -5,7 +5,7 @@ import warnings
 def laad_homewizard_map(pad_data_map: Path) -> pd.DataFrame:
     """
     Leest alle HomeWizard P1e-*.csv bestanden uit een map, koppelt ze tot één
-    aaneengesloten tijdreeks en rekent om naar standaard kwartierkolommen (kWh en kW).
+    aaneengesloten tijdreeks, doet aan tijdsuniformering en schoont de kolom fase op.
     """
     csv_bestanden = sorted(pad_data_map.glob("P1e-*.csv"))
     df_lijst_van_bestanden = [pd.read_csv(csv_bestand) for csv_bestand in csv_bestanden]
