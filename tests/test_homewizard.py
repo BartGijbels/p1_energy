@@ -1,0 +1,82 @@
+from pathlib import Path
+import pandas as pd
+import pytest
+import warnings
+
+from src.inleesmodule.homewizard import laad_homewizard_map
+
+
+def test_koppelen_en_ontdubbelen_bestanden(tmp_path: Path):
+    """Test of twee overlappende P1e-bestanden naadloos koppelen zonder dubbels."""
+    # Bestand 1: 00:00 en 00:15
+    csv1 = tmp_path / "P1e-2025-08-01-2025-08-02.csv"
+    csv1.write_text(
+        "time,Import T1 kWh,Import T2 kWh,Export T1 kWh,Export T2 kWh,L1 max W\n"
+        "2025-08-01 00:00,100.0,50.0,10.0,5.0,250\n"
+        "2025-08-01 00:15,100.5,50.0,10.0,5.0,'-62\n",
+        encoding="utf-8",
+    )
+
+    # Bestand 2: overlapt op 00:15 (met bijgewerkte waarde) en gaat door op 00:30
+    csv2 = tmp_path / "P1e-2025-08-02-2025-08-03.csv"
+    csv2.write_text(
+        "time,Import T1 kWh,Import T2 kWh,Export T1 kWh,Export T2 kWh,L1 max W\n"
+        "2025-08-01 00:15,100.6,50.0,10.0,5.0,'-65\n"
+        "2025-08-01 00:30,101.0,50.0,10.0,5.0,300\n",
+        encoding="utf-8",
+    )
+
+    df = laad_homewizard_map(tmp_path)
+
+    # Verwacht 3 unieke kwartieren (geen dubbele 00:15)
+    assert len(df) == 3
+    # keep="last" moet de nieuwste waarde uit csv2 behouden hebben
+    tijd_overlap = pd.Timestamp("2025-08-01 00:15", tz="Europe/Brussels")
+    assert df.loc[tijd_overlap, "Import T1 kWh"] == 100.6
+    # Apostrof moet verwijderd zijn en omgezet naar float
+    assert df.loc[tijd_overlap, "L1 max W"] == -65.0
+
+
+def test_overgang_winter_naar_zomertijd(tmp_path: Path):
+    """Test 30 maart 2025 (02:00 -> 03:00): mag geen valse tijdgat-waarschuwing geven."""
+    csv = tmp_path / "P1e-2025-03-30.csv"
+    csv.write_text(
+        "time,Import T1 kWh\n"
+        "2025-03-30 01:45,200.0\n"
+        "2025-03-30 03:00,200.2\n",
+        encoding="utf-8",
+    )
+
+    # Controleer dat er GEEN UserWarning (tijdgat) wordt afgevuurd
+    with warnings.catch_warnings(record=True) as record:
+        warnings.simplefilter("always")
+        df = laad_homewizard_map(tmp_path)
+
+    user_warnings = [w for w in record if issubclass(w.category, UserWarning)]
+    assert len(user_warnings) == 0
+    assert len(df) == 2
+    assert str(df.index[0].tzinfo) == "Europe/Brussels"
+
+
+def test_overgang_zomer_naar_wintertijd(tmp_path: Path):
+    """Test 26 oktober 2025 (02:00-02:45 komt 2x voor): beide uren moeten behouden blijven."""
+    csv = tmp_path / "P1e-2025-10-26.csv"
+    csv.write_text(
+        "time,Import T1 kWh\n"
+        "2025-10-26 01:45,300.0\n"
+        "2025-10-26 02:00,300.1\n"
+        "2025-10-26 02:15,300.2\n"
+        "2025-10-26 02:30,300.3\n"
+        "2025-10-26 02:45,300.4\n"
+        "2025-10-26 02:00,300.5\n"
+        "2025-10-26 02:15,300.6\n"
+        "2025-10-26 02:30,300.7\n"
+        "2025-10-26 02:45,300.8\n"
+        "2025-10-26 03:00,300.9\n",
+        encoding="utf-8",
+    )
+
+    df = laad_homewizard_map(tmp_path)
+
+    # Alle 10 kwartieren moeten bewaard blijven (het dubbele 02:00-uur mag niet weggegooid zijn)
+    assert len(df) == 10
