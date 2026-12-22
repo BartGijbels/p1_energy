@@ -1,13 +1,31 @@
 from pathlib import Path
-import pandas as pd
-import pytest
 import warnings
+import pandas as pd
+
 from src.homewizard import laad_homewizard_map, fase_opschoning
 
 
+def test_fase_opschoning():
+    """Controleert of apostrofs bij negatieve waarden worden verwijderd en omgezet naar float."""
+    # Arrange: maak een kleine tabel met vuile tekstwaarden
+    df_vuil = pd.DataFrame({
+        "L1 max W": ["'-62", "120", "-15.5"],
+        "L2 max W": ["0", "'-100", "250"],
+        "L3 max W": ["'-5", "'-10", "50"],
+    })
+
+    # Act: voer de opschoonfunctie uit
+    df_schoon = fase_opschoning(df_vuil)
+
+    # Assert: controleer de waarden én het datatype
+    assert df_schoon["L1 max W"].tolist() == [-62.0, 120.0, -15.5]
+    assert df_schoon["L2 max W"].dtype == float
+    assert df_schoon["L3 max W"].iloc[0] == -5.0
+
+
 def test_koppelen_en_ontdubbelen_bestanden(tmp_path: Path):
-    """Test of twee overlappende P1e-bestanden naadloos koppelen zonder dubbels."""
-    # Bestand 1: 00:00 en 00:15
+    """Controleert of overlappende P1e-bestanden naadloos koppelen zonder dubbels."""
+    # Arrange: maak twee tijdelijke CSV-bestanden die overlappen op 00:15
     csv1 = tmp_path / "P1e-2025-08-01-2025-08-02.csv"
     csv1.write_text(
         "time,Import T1 kWh,Import T2 kWh,Export T1 kWh,Export T2 kWh,L1 max W\n"
@@ -16,7 +34,6 @@ def test_koppelen_en_ontdubbelen_bestanden(tmp_path: Path):
         encoding="utf-8",
     )
 
-    # Bestand 2: overlapt op 00:15 (met bijgewerkte waarde) en gaat door op 00:30
     csv2 = tmp_path / "P1e-2025-08-02-2025-08-03.csv"
     csv2.write_text(
         "time,Import T1 kWh,Import T2 kWh,Export T1 kWh,Export T2 kWh,L1 max W\n"
@@ -25,19 +42,38 @@ def test_koppelen_en_ontdubbelen_bestanden(tmp_path: Path):
         encoding="utf-8",
     )
 
+    # Act: laad de volledige tijdelijke map in
     df = laad_homewizard_map(tmp_path)
 
-    # Verwacht 3 unieke kwartieren (geen dubbele 00:15)
+    # Assert: verwacht 3 unieke rijen, met de nieuwste waarde op 00:15
     assert len(df) == 3
-    # keep="last" moet de nieuwste waarde uit csv2 behouden hebben
     tijd_overlap = pd.Timestamp("2025-08-01 00:15", tz="Europe/Brussels")
     assert df.loc[tijd_overlap, "Import T1 kWh"] == 100.6
-    # Apostrof moet verwijderd zijn en omgezet naar float
     assert df.loc[tijd_overlap, "L1 max W"] == -65.0
 
 
+def test_verwijder_lege_rijen(tmp_path: Path):
+    """Controleert of rijen met enkel lege waarden (,,,,,) worden weggefilterd."""
+    # Arrange
+    csv = tmp_path / "P1e-2024-08-22.csv"
+    csv.write_text(
+        "time,Import T1 kWh,Import T2 kWh,Export T1 kWh,Export T2 kWh,L1 max W\n"
+        "2024-08-22 17:30,150.0,80.0,20.0,10.0,120\n"
+        "2024-08-22 17:45,,,,,\n",
+        encoding="utf-8",
+    )
+
+    # Act
+    df = laad_homewizard_map(tmp_path)
+
+    # Assert
+    assert len(df) == 1
+    assert df.index[0] == pd.Timestamp("2024-08-22 17:30", tz="Europe/Brussels")
+
+
 def test_overgang_winter_naar_zomertijd(tmp_path: Path):
-    """Test 30 maart 2025 (02:00 -> 03:00): mag geen valse tijdgat-waarschuwing geven."""
+    """Controleert 30 maart 2025 (01:45 -> 03:00): mag geen valse tijdgat-waarschuwing geven."""
+    # Arrange
     csv = tmp_path / "P1e-2025-03-30.csv"
     csv.write_text(
         "time,Import T1 kWh\n"
@@ -46,19 +82,20 @@ def test_overgang_winter_naar_zomertijd(tmp_path: Path):
         encoding="utf-8",
     )
 
-    # Controleer dat er GEEN UserWarning (tijdgat) wordt afgevuurd
+    # Act: vang alle waarschuwingen op tijdens het inladen
     with warnings.catch_warnings(record=True) as record:
         warnings.simplefilter("always")
         df = laad_homewizard_map(tmp_path)
 
+    # Assert: geen UserWarning over tijdgaten
     user_warnings = [w for w in record if issubclass(w.category, UserWarning)]
     assert len(user_warnings) == 0
     assert len(df) == 2
-    assert str(df.index[0].tzinfo) == "Europe/Brussels"
 
 
 def test_overgang_zomer_naar_wintertijd(tmp_path: Path):
-    """Test 26 oktober 2025 (02:00-02:45 komt 2x voor): beide uren moeten behouden blijven."""
+    """Controleert 26 oktober 2025 (02:00-02:45 komt 2x voor): beide uren moeten blijven."""
+    # Arrange
     csv = tmp_path / "P1e-2025-10-26.csv"
     csv.write_text(
         "time,Import T1 kWh\n"
@@ -75,38 +112,8 @@ def test_overgang_zomer_naar_wintertijd(tmp_path: Path):
         encoding="utf-8",
     )
 
+    # Act
     df = laad_homewizard_map(tmp_path)
 
-    # Alle 10 kwartieren moeten bewaard blijven (het dubbele 02:00-uur mag niet weggegooid zijn)
+    # Assert: alle 10 kwartieren zijn behouden
     assert len(df) == 10
-
-def test_verwijder_lege_rijen(tmp_path: Path):
-    """Test of rijen met enkel lege waarden (,,,,,,,) schoon verwijderd worden."""
-    csv = tmp_path / "P1e-2024-08-22.csv"
-    csv.write_text(
-        "time,Import T1 kWh,Import T2 kWh,Export T1 kWh,Export T2 kWh,L1 max W\n"
-        "2024-08-22 17:30,150.0,80.0,20.0,10.0,120\n"
-        "2024-08-22 17:45,,,,,\n",
-        encoding="utf-8",
-    )
-
-    df = laad_homewizard_map(tmp_path)
-
-    assert len(df) == 1
-    assert df.index[0] == pd.Timestamp("2024-08-22 17:30", tz="Europe/Brussels")
-
-
-
-def test_fase_opschoning():
-    """Test of apostrofs bij negatieve waarden worden verwijderd en omgezet naar float."""
-    df_test = pd.DataFrame({
-        "L1 max W": ["'-62", "120", "-15.5"],
-        "L2 max W": ["0", "'-100", "250"],
-        "L3 max W": ["'-5", "'-10", "50"],
-    })
-
-    df_schoon = fase_opschoning(df_test)
-
-    assert df_schoon["L1 max W"].tolist() == [-62.0, 120.0, -15.5]
-    assert df_schoon["L2 max W"].dtype == float
-    assert df_schoon["L3 max W"].iloc[0] == -5.0

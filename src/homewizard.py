@@ -80,7 +80,7 @@ if __name__ == "__main__":
     print(f"Einddatum:  {df_hw.index.max()}")
     print("\nKolommen & datatypes:")
     print(df_hw.dtypes)
-    df = laad_homewizard_map(Path("C:/Users/bartg/Python/Python_voor_data/Eindwerk/P1_Energy/data/raw"))
+    df = laad_homewizard_map(ruwe_data_map)
     controleer_volledigheid_data(df,"15min")
     sla_interim_op(df, uitvoer_pad)
     print(f"Bestand weggeschreven naar: {uitvoer_pad}")
