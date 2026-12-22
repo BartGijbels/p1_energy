@@ -12,13 +12,8 @@ def laad_homewizard_map(pad_data_map: Path) -> pd.DataFrame:
 
     df = pd.concat(df_lijst_van_bestanden, ignore_index=True)
     df = tijdsuniformering(df,tijd_kolom="time") 
-
-    #bij een negatieve waarde wordt een apostrof toegevoegd, die er hier wordt uitgehaald
-    Kolom_fase_opschonen = ["L1 max W", "L2 max W", "L3 max W"]
-    for col in Kolom_fase_opschonen:
-        if col in df.columns:
-            df[col] = (df[col].astype(str).str.replace("'", "", regex=False).astype(float))
-
+    df = df.dropna(how="all") #lege rijen verwijderen. time zit in de index
+    df = fase_opschoning(df)
     return df
 
 
@@ -39,6 +34,17 @@ def tijdsuniformering(df: pd.DataFrame, tijd_kolom: str = "time") -> pd.DataFram
     df = df.drop_duplicates(subset=[tijd_kolom], keep="last")
 
     return df.set_index(tijd_kolom)
+
+def fase_opschoning(df: pd.DataFrame):
+    """
+    Opschonen van data in de fasekolommen. Bij negatieve waarden wordt de " ' " weggehaald. 
+    """
+    df = df.copy()
+    fase_kolommen = ["L1 max W", "L2 max W", "L3 max W"]
+    for col in fase_kolommen:
+        if col in df.columns:
+            df[col] = (df[col].astype(str).str.replace("'", "", regex=False).astype(float))
+    return df
 
 def controleer_volledigheid_data(df: pd.DataFrame, verwacht_interval_min: str = "15min") -> pd.Series:
     """
@@ -64,7 +70,7 @@ def controleer_volledigheid_data(df: pd.DataFrame, verwacht_interval_min: str = 
 
 
 if __name__ == "__main__":
-    project_root = Path(__file__).resolve().parents[2]
+    project_root = Path(__file__).resolve().parents[1]
     ruwe_data_map = project_root / "data" / "raw"
     uitvoer_pad = project_root / "data" / "interim" / "homewizard_opgeschoond.csv"
     df_hw = laad_homewizard_map(ruwe_data_map)

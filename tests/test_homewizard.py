@@ -2,8 +2,7 @@ from pathlib import Path
 import pandas as pd
 import pytest
 import warnings
-
-from src.inleesmodule.homewizard import laad_homewizard_map
+from src.homewizard import laad_homewizard_map, fase_opschoning
 
 
 def test_koppelen_en_ontdubbelen_bestanden(tmp_path: Path):
@@ -80,3 +79,34 @@ def test_overgang_zomer_naar_wintertijd(tmp_path: Path):
 
     # Alle 10 kwartieren moeten bewaard blijven (het dubbele 02:00-uur mag niet weggegooid zijn)
     assert len(df) == 10
+
+def test_verwijder_lege_rijen(tmp_path: Path):
+    """Test of rijen met enkel lege waarden (,,,,,,,) schoon verwijderd worden."""
+    csv = tmp_path / "P1e-2024-08-22.csv"
+    csv.write_text(
+        "time,Import T1 kWh,Import T2 kWh,Export T1 kWh,Export T2 kWh,L1 max W\n"
+        "2024-08-22 17:30,150.0,80.0,20.0,10.0,120\n"
+        "2024-08-22 17:45,,,,,\n",
+        encoding="utf-8",
+    )
+
+    df = laad_homewizard_map(tmp_path)
+
+    assert len(df) == 1
+    assert df.index[0] == pd.Timestamp("2024-08-22 17:30", tz="Europe/Brussels")
+
+
+
+def test_fase_opschoning():
+    """Test of apostrofs bij negatieve waarden worden verwijderd en omgezet naar float."""
+    df_test = pd.DataFrame({
+        "L1 max W": ["'-62", "120", "-15.5"],
+        "L2 max W": ["0", "'-100", "250"],
+        "L3 max W": ["'-5", "'-10", "50"],
+    })
+
+    df_schoon = fase_opschoning(df_test)
+
+    assert df_schoon["L1 max W"].tolist() == [-62.0, 120.0, -15.5]
+    assert df_schoon["L2 max W"].dtype == float
+    assert df_schoon["L3 max W"].iloc[0] == -5.0
