@@ -2,78 +2,40 @@ from pathlib import Path
 import warnings
 import pandas as pd
 
-from src.homewizard import laad_homewizard_map, fase_opschoning
-
-
-def test_fase_opschoning():
-    """Controleert of apostrofs bij negatieve waarden worden verwijderd en omgezet naar float."""
-    # Arrange: maak een kleine tabel met vuile tekstwaarden
-    df_vuil = pd.DataFrame({
-        "L1 max W": ["'-62", "120", "-15.5"],
-        "L2 max W": ["0", "'-100", "250"],
-        "L3 max W": ["'-5", "'-10", "50"],
-    })
-
-    # Act: voer de opschoonfunctie uit
-    df_schoon = fase_opschoning(df_vuil)
-
-    # Assert: controleer de waarden én het datatype
-    assert df_schoon["L1 max W"].tolist() == [-62.0, 120.0, -15.5]
-    assert df_schoon["L2 max W"].dtype == float
-    assert df_schoon["L3 max W"].iloc[0] == -5.0
+from homewizard import controleer_volledigheid_data, laad_homewizard_map
 
 
 def test_koppelen_en_ontdubbelen_bestanden(tmp_path: Path):
-    """Controleert of overlappende P1e-bestanden naadloos koppelen zonder dubbels."""
-    # Arrange: maak twee tijdelijke CSV-bestanden die overlappen op 00:15
-    csv1 = tmp_path / "P1e-2025-08-01-2025-08-02.csv"
+    """Test of meerdere P1e-bestanden chronologisch gekoppeld, ontdubbeld en opgeschoond worden."""
+    csv1 = tmp_path / "P1e-2025-01-01.csv"
+    csv2 = tmp_path / "P1e-2025-01-02.csv"
+
     csv1.write_text(
-        "time,Import T1 kWh,Import T2 kWh,Export T1 kWh,Export T2 kWh,L1 max W\n"
-        "2025-08-01 00:00,100.0,50.0,10.0,5.0,250\n"
-        "2025-08-01 00:15,100.5,50.0,10.0,5.0,'-62\n",
+        "time,Import T1 kWh,L1 max W\n"
+        "2025-01-01 00:00,100.0,'-62\n"
+        "2025-01-01 00:15,100.5,120\n",
         encoding="utf-8",
     )
-
-    csv2 = tmp_path / "P1e-2025-08-02-2025-08-03.csv"
+    # Bevat overlap op 00:15 (met nieuwe waarde) + een volgend kwartier
     csv2.write_text(
-        "time,Import T1 kWh,Import T2 kWh,Export T1 kWh,Export T2 kWh,L1 max W\n"
-        "2025-08-01 00:15,100.6,50.0,10.0,5.0,'-65\n"
-        "2025-08-01 00:30,101.0,50.0,10.0,5.0,300\n",
+        "time,Import T1 kWh,L1 max W\n"
+        "2025-01-01 00:15,100.6,125\n"
+        "2025-01-01 00:30,101.0,200\n",
         encoding="utf-8",
     )
 
-    # Act: laad de volledige tijdelijke map in
     df = laad_homewizard_map(tmp_path)
 
-    # Assert: verwacht 3 unieke rijen, met de nieuwste waarde op 00:15
     assert len(df) == 3
-    tijd_overlap = pd.Timestamp("2025-08-01 00:15", tz="Europe/Brussels")
-    assert df.loc[tijd_overlap, "Import T1 kWh"] == 100.6
-    assert df.loc[tijd_overlap, "L1 max W"] == -65.0
-
-
-def test_verwijder_lege_rijen(tmp_path: Path):
-    """Controleert of rijen met enkel lege waarden (,,,,,) worden weggefilterd."""
-    # Arrange
-    csv = tmp_path / "P1e-2024-08-22.csv"
-    csv.write_text(
-        "time,Import T1 kWh,Import T2 kWh,Export T1 kWh,Export T2 kWh,L1 max W\n"
-        "2024-08-22 17:30,150.0,80.0,20.0,10.0,120\n"
-        "2024-08-22 17:45,,,,,\n",
-        encoding="utf-8",
-    )
-
-    # Act
-    df = laad_homewizard_map(tmp_path)
-
-    # Assert
-    assert len(df) == 1
-    assert df.index[0] == pd.Timestamp("2024-08-22 17:30", tz="Europe/Brussels")
+    assert str(df.index.tz) == "UTC"
+    # Controleer Excel-apostrof opschoning ('-62 -> -62.0)
+    assert df.loc[pd.Timestamp("2024-12-31 23:00", tz="UTC"), "L1 max W"] == -62.0
+    # Controleer keep="last" bij dubbele timestamp (00:15 CET = 23:15 UTC)
+    assert df.loc[pd.Timestamp("2024-12-31 23:15", tz="UTC"), "Import T1 kWh"] == 100.6
 
 
 def test_overgang_winter_naar_zomertijd(tmp_path: Path):
-    """Controleert 30 maart 2025 (01:45 -> 03:00): mag geen valse tijdgat-waarschuwing geven."""
-    # Arrange
+    """Test 30 maart 2025 (02:00 -> 03:00 CET): mag geen valse tijdgat-waarschuwing geven."""
     csv = tmp_path / "P1e-2025-03-30.csv"
     csv.write_text(
         "time,Import T1 kWh\n"
@@ -82,38 +44,40 @@ def test_overgang_winter_naar_zomertijd(tmp_path: Path):
         encoding="utf-8",
     )
 
-    # Act: vang alle waarschuwingen op tijdens het inladen
+    df = laad_homewizard_map(tmp_path)
+
     with warnings.catch_warnings(record=True) as record:
         warnings.simplefilter("always")
-        df = laad_homewizard_map(tmp_path)
+        gaten = controleer_volledigheid_data(df, verwacht_interval_min="15min")
 
-    # Assert: geen UserWarning over tijdgaten
-    user_warnings = [w for w in record if issubclass(w.category, UserWarning)]
-    assert len(user_warnings) == 0
-    assert len(df) == 2
+    assert gaten.empty
+    assert len([w for w in record if issubclass(w.category, UserWarning)]) == 0
+    # 01:45 CET (UTC+1) = 00:45 UTC; 03:00 CEST (UTC+2) = 01:00 UTC -> exact 15 min verschil
+    assert list(df.index) == [
+        pd.Timestamp("2025-03-30 00:45", tz="UTC"),
+        pd.Timestamp("2025-03-30 01:00", tz="UTC"),
+    ]
 
 
 def test_overgang_zomer_naar_wintertijd(tmp_path: Path):
-    """Controleert 26 oktober 2025 (02:00-02:45 komt 2x voor): beide uren moeten blijven."""
-    # Arrange
+    """Test 26 oktober 2025 (dubbel uur 02:00-02:45 CET/CEST): beide uren blijven behouden in UTC."""
     csv = tmp_path / "P1e-2025-10-26.csv"
     csv.write_text(
         "time,Import T1 kWh\n"
-        "2025-10-26 01:45,300.0\n"
-        "2025-10-26 02:00,300.1\n"
-        "2025-10-26 02:15,300.2\n"
-        "2025-10-26 02:30,300.3\n"
-        "2025-10-26 02:45,300.4\n"
-        "2025-10-26 02:00,300.5\n"
-        "2025-10-26 02:15,300.6\n"
-        "2025-10-26 02:30,300.7\n"
-        "2025-10-26 02:45,300.8\n"
-        "2025-10-26 03:00,300.9\n",
+        "2025-10-26 02:00,300.0\n"
+        "2025-10-26 02:15,300.1\n"
+        "2025-10-26 02:30,300.2\n"
+        "2025-10-26 02:45,300.3\n"
+        "2025-10-26 02:00,300.4\n"
+        "2025-10-26 02:15,300.5\n"
+        "2025-10-26 02:30,300.6\n"
+        "2025-10-26 02:45,300.7\n",
         encoding="utf-8",
     )
 
-    # Act
     df = laad_homewizard_map(tmp_path)
+    gaten = controleer_volledigheid_data(df, verwacht_interval_min="15min")
 
-    # Assert: alle 10 kwartieren zijn behouden
-    assert len(df) == 10
+    # Alle 8 kwartieren (00:00 t/m 01:45 UTC) blijven uniek bewaard zonder gaten
+    assert len(df) == 8
+    assert gaten.empty

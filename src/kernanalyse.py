@@ -1,62 +1,70 @@
 import numpy as np
 import pandas as pd
-from homewizard import controleer_volledigheid_data, laad_homewizard_map
+from homewizard import controleer_volledigheid_data, laad_homewizard_map, sla_interim_op
+
+from pathlib import Path
 
 
-def bereken_kwartierwaarden(df: pd.DataFrame) -> pd.DataFrame:
+def bereken_hulpwaarden(df: pd.DataFrame, gaten: pd.Series | None = None) -> pd.DataFrame:
     """
-    Zet cumulatieve tellerstanden (kWh) om naar kwartierverbruik (kWh)
-    en gemiddeld kwartiervermogen (kW), rekening houdend met eventuele tijdgaten.
+    Zet cumulatieve tellerstanden (kWh) om naar kwartierverbruik (afname_kwh, injectie_kwh) en gemiddeld kwartiervermogen 
     """
     df_res = df.copy()
-    is_tijdgat = controleer_volledigheid_data(df, verwacht_interval_min= "15min")
-
-    # 2. Kwartierafname en -injectie in kWh (dag + nacht opgeteld)
-    df_res["afname_kwh"] = (
-        df_res["Import T1 kWh"].diff() + df_res["Import T2 kWh"].diff()
-    ).clip(lower=0.0)
-
-    df_res["injectie_kwh"] = (
-        df_res["Export T1 kWh"].diff() + df_res["Export T2 kWh"].diff()
-    ).clip(lower=0.0)
-
-    # Zet waarden direct na een echt datagat op NaN
-    if is_tijdgat.any():
-        df_res.loc[is_tijdgat.to_numpy(), ["afname_kwh", "injectie_kwh"]] = np.nan
-
-    # Verwijder de allereerste rij (die is altijd NaN door .diff())
+    df_res["afname_kwh"] = (df_res["Import T1 kWh"].diff() + df_res["Import T2 kWh"].diff()).clip(lower=0.0)
+    df_res["injectie_kwh"] = (df_res["Export T1 kWh"].diff() + df_res["Export T2 kWh"].diff()).clip(lower=0.0)
+    gaten = controleer_volledigheid_data(df_res, verwacht_interval_min="15min")
+    if not gaten.empty:
+        df_res.loc[gaten.index, ["afname_kwh", "injectie_kwh"]] = np.nan
     df_res = df_res.dropna(subset=["afname_kwh", "injectie_kwh"]).copy()
-
-    # 3. Omrekenen naar gemiddeld kwartiervermogen in kW (kWh * 4)
     df_res["afname_kw"] = df_res["afname_kwh"] * 4.0
     df_res["injectie_kw"] = df_res["injectie_kwh"] * 4.0
 
-    # 4. Totale ogenblikkelijke piek over de 3 fasen (indien aanwezig)
-    fase_kolommen = [col for col in ["L1 max W", "L2 max W", "L3 max W"] if col in df_res.columns]
-    if fase_kolommen:
-        df_res["som_fase_max_w"] = df_res[fase_kolommen].sum(axis=1)
-
     return df_res
 
-if __name__ == "__main__":
-    from pathlib import Path
+def maandpiek_captar(df_kwartier: pd.DataFrame,minimum_piek_kw: float = 2.5,tijdzone: str = "Europe/Brussels") -> pd.DataFrame:
+    """
+    Berekent per kalendermaand de hoogste kwartierpiek (kW), past de Fluvius-minimumdrempel
+    toe en berekent het voortschrijdend 12-maandsgemiddelde. Volledig zelfstandig inzetbaar.
+    """
+    df_lokaal = (
+        df_kwartier.tz_convert(tijdzone)
+        if df_kwartier.index.tz is not None
+        else df_kwartier
+    )
 
+    maand_gemeten = df_lokaal["afname_kw"].resample("ME").max()
+    maand_tijdstip = df_lokaal["afname_kw"].resample("ME").idxmax()
+
+    pieken = pd.DataFrame(
+        {
+            "gemeten_piek_kw": maand_gemeten,
+            "factureerbare_piek_kw": np.maximum(maand_gemeten, minimum_piek_kw),
+            "tijdstip_piek": maand_tijdstip,
+        }
+    )
+    pieken["gemiddelde_12m_kw"] = (
+        pieken["factureerbare_piek_kw"].rolling(12, min_periods=1).mean()
+    )
+    return pieken
+
+
+
+
+if __name__ == "__main__":
     project_root = Path(__file__).resolve().parents[1]
     ruwe_data_map = project_root / "data" / "raw"
+    interim_csv_pad = project_root / "data" / "interim" / "homewizard_kwartierdata.csv"
 
-    # 1. Ruwe data inladen via je bestaande module
+    # 1. Inlezen & volledigheid signaleren
     df_ruw = laad_homewizard_map(ruwe_data_map)
+    gaten = controleer_volledigheid_data(df_ruw)
 
     # 2. Kwartierwaarden berekenen
-    df_kwartier = bereken_kwartierwaarden(df_ruw)
+    df_analyse = bereken_hulpwaarden(df_ruw, gaten=gaten)
 
-    # 3. Snelle controle van de output
-    kolommen_check = ["afname_kwh", "injectie_kwh", "afname_kw", "injectie_kw"]
-    print("\n--- Eerste 5 kwartieren ---")
-    print(df_kwartier[kolommen_check].head())
-
-    print("\n--- Snelle controlecijfers ---")
-    print(f"Aantal kwartieren:     {len(df_kwartier)}")
-    print(f"Totale afname (kWh):   {df_kwartier['afname_kwh'].sum():.1f}")
-    print(f"Totale injectie (kWh): {df_kwartier['injectie_kwh'].sum():.1f}")
-    print(f"Hoogste piek (kW):     {df_kwartier['afname_kw'].max():.2f} kW (op {df_kwartier['afname_kw'].idxmax()})")
+    # 3. Wegschrijven naar CSV
+    opgeslagen_pad = sla_interim_op(df_analyse, interim_csv_pad)
+    print(f"CSV opgeslagen op: {opgeslagen_pad} ({len(df_analyse)} rijen)")
+    print("Som afname_kwh:  ", df_analyse["afname_kwh"].sum())
+    print("Som injectie_kwh:", df_analyse["injectie_kwh"].sum())
+    print("Aantal lege (NaN) waarden:\n", df_analyse[["afname_kwh", "injectie_kwh"]].isna().sum())

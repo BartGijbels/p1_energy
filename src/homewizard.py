@@ -25,11 +25,11 @@ def sla_interim_op(df: pd.DataFrame, uitvoer_pad: Path) -> Path:
 
 def tijdsuniformering(df: pd.DataFrame, tijd_kolom: str = "time") -> pd.DataFrame:
     """
-    Deze functie haalt duplicaten uit de data en zorgt ervoor dat de data bij de wisseling van winter==>zomertijd niet verloren gaat
+    Deze functie haalt duplicaten uit de data en zorgt ervoor dat de data bij de wisseling van winter==>zomertijd niet verloren gaat en geeft UTC waarden terug 
     """
     df = df.copy()
     df[tijd_kolom] = pd.to_datetime(df[tijd_kolom])#naive timestamp
-    df[tijd_kolom] = df[tijd_kolom].dt.tz_localize("Europe/Brussels",ambiguous="infer",nonexistent="shift_forward",) #tijdzone toevoegen, ambiguous zorgt ervoor dat enkel unieke timestamps aanwezig blijven bij winter ==> zomer, nonexistent bij winter ==> zomertijd
+    df[tijd_kolom] = df[tijd_kolom].dt.tz_localize("Europe/Brussels",ambiguous="infer",nonexistent="shift_forward",).dt.tz_convert("UTC") #tijdzone toevoegen, ambiguous zorgt ervoor dat enkel unieke timestamps aanwezig blijven bij winter ==> zomer, nonexistent bij winter ==> zomertijd
     df = df.sort_values(tijd_kolom)
     df = df.drop_duplicates(subset=[tijd_kolom], keep="last")
 
